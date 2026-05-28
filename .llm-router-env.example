@@ -1,0 +1,17 @@
+# Example environment for the Zig LLM router.
+# Copy these values into a private file such as ~/.llm-router-env
+# or into a local untracked .llm-router-env file.
+
+export OPENROUTER_API_KEY=""
+export OPENROUTER_HTTP_REFERER="http://127.0.0.1:8085"
+export OPENROUTER_APP_NAME="zig-llm-router"
+export OPENROUTER_MODEL="openrouter/auto"
+export OLLAMA_BASE_URL="http://127.0.0.1:11434"
+export OLLAMA_MODEL="qwen:7b"
+export BEDROCK_REGION="ap-southeast-2"
+export BEDROCK_MODEL="amazon.nova-micro-v1:0"
+export BEDROCK_ACCESS_KEY_ID=""
+export BEDROCK_SECRET_ACCESS_KEY=""
+export BEDROCK_SESSION_TOKEN=""
+export LLM_ROUTER_PORT="8085"
+export LLM_ROUTER_DEBUG="0"
