@@ -1,0 +1,13 @@
+.DS_Store
+
+# Local environment files with secrets or machine-specific settings.
+.llm-router-env
+*.env
+!.llm-router-env.example
+!*.env.example
+
+# Zig build outputs and cache directories.
+.zig-cache/
+zig-out/
+**/.zig-cache/
+**/zig-out/
