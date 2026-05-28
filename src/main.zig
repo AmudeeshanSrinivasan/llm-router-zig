@@ -116,7 +116,7 @@ fn handleConnection(
         .{ request_raw.len, firstRequestLine(request_raw) },
     );
 
-    const is_chat_route = matchChatCompletionsRoute(request_raw) catch {
+    const route = matchRoute(request_raw) catch {
         try sendApiError(connection, allocator, .{
             .status_code = 400,
             .message = "Malformed HTTP request",
@@ -127,15 +127,26 @@ fn handleConnection(
         return;
     };
 
-    if (!is_chat_route) {
-        try sendApiError(connection, allocator, .{
-            .status_code = 404,
-            .message = "Route not found",
-            .error_type = "invalid_request_error",
-            .param = null,
-            .code = "not_found",
-        });
-        return;
+    switch (route) {
+        .health => {
+            try sendHealth(connection, allocator, app_config);
+            return;
+        },
+        .providers => {
+            try sendProviders(connection, allocator, app_config);
+            return;
+        },
+        .chat_completions => {},
+        .not_found => {
+            try sendApiError(connection, allocator, .{
+                .status_code = 404,
+                .message = "Route not found",
+                .error_type = "invalid_request_error",
+                .param = null,
+                .code = "not_found",
+            });
+            return;
+        },
     }
 
     const body = findBody(request_raw) orelse {
@@ -239,7 +250,10 @@ fn readHttpRequest(
             if (std.mem.indexOf(u8, request.items, "\r\n\r\n")) |index| {
                 header_end = index + 4;
 
-                const content_length = try parseContentLength(request.items[0..index]);
+                const content_length = parseContentLength(request.items[0..index]) catch |err| switch (err) {
+                    error.MissingContentLength => 0,
+                    else => return err,
+                };
                 const required_length = header_end.? + content_length;
                 if (required_length > max_request_size) {
                     return error.RequestTooLarge;
@@ -294,7 +308,14 @@ fn parseContentLength(headers: []const u8) !usize {
     return error.MissingContentLength;
 }
 
-fn matchChatCompletionsRoute(request_raw: []const u8) !bool {
+const Route = enum {
+    chat_completions,
+    health,
+    providers,
+    not_found,
+};
+
+fn matchRoute(request_raw: []const u8) !Route {
     const request_line_end = std.mem.indexOf(u8, request_raw, "\r\n") orelse {
         return error.InvalidHttpRequest;
     };
@@ -309,8 +330,21 @@ fn matchChatCompletionsRoute(request_raw: []const u8) !bool {
         return error.InvalidHttpRequest;
     }
 
-    return std.mem.eql(u8, method, "POST") and
-        std.mem.eql(u8, target, "/v1/chat/completions");
+    if (std.mem.eql(u8, method, "POST") and
+        std.mem.eql(u8, target, "/v1/chat/completions"))
+    {
+        return .chat_completions;
+    }
+
+    if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, target, "/health")) {
+        return .health;
+    }
+
+    if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, target, "/v1/providers")) {
+        return .providers;
+    }
+
+    return .not_found;
 }
 
 const ApiError = struct {
@@ -603,8 +637,7 @@ fn sendApiError(
     const code_json = try optionalJsonStringAlloc(allocator, api_error.code);
     defer allocator.free(code_json);
 
-    const response_json = try std.fmt.allocPrint(
-        allocator,
+    const response_json = try std.fmt.allocPrint(allocator,
         \\{{"error":{{"message":"{s}","type":"{s}","param":{s},"code":{s}}}}}
     , .{
         escaped_message,
@@ -644,8 +677,7 @@ fn sendChatCompletion(
     const escaped_finish_reason = try escapeJsonStringAlloc(allocator, result.finish_reason);
     defer allocator.free(escaped_finish_reason);
 
-    const response_json = try std.fmt.allocPrint(
-        allocator,
+    const response_json = try std.fmt.allocPrint(allocator,
         \\{{"id":"{s}","object":"chat.completion","created":{d},"model":"{s}","choices":[{{"index":0,"message":{{"role":"assistant","content":"{s}"}},"finish_reason":"{s}"}}],"usage":{{"prompt_tokens":{d},"completion_tokens":{d},"total_tokens":{d}}}}}
     , .{
         escaped_id,
@@ -656,6 +688,52 @@ fn sendChatCompletion(
         result.usage.prompt_tokens,
         result.usage.completion_tokens,
         result.usage.total_tokens,
+    });
+    defer allocator.free(response_json);
+
+    try sendJson(connection, 200, response_json);
+}
+
+fn sendHealth(
+    connection: std.net.Server.Connection,
+    allocator: std.mem.Allocator,
+    app_config: *const config.Config,
+) !void {
+    const response_json = try std.fmt.allocPrint(allocator,
+        \\{{"status":"ok","service":"zig-llm-router","default_provider":"{s}"}}
+    , .{app_config.default_provider.name()});
+    defer allocator.free(response_json);
+
+    try sendJson(connection, 200, response_json);
+}
+
+fn sendProviders(
+    connection: std.net.Server.Connection,
+    allocator: std.mem.Allocator,
+    app_config: *const config.Config,
+) !void {
+    const escaped_ollama_model = try escapeJsonStringAlloc(allocator, app_config.ollama_model);
+    defer allocator.free(escaped_ollama_model);
+
+    const escaped_openrouter_model = try escapeJsonStringAlloc(allocator, app_config.openrouter_model);
+    defer allocator.free(escaped_openrouter_model);
+
+    const escaped_bedrock_model = try escapeJsonStringAlloc(allocator, app_config.bedrock_model);
+    defer allocator.free(escaped_bedrock_model);
+
+    const openrouter_configured = app_config.openrouter_api_key.len > 0;
+    const bedrock_configured = app_config.bedrock_access_key_id.len > 0 and
+        app_config.bedrock_secret_access_key.len > 0;
+
+    const response_json = try std.fmt.allocPrint(allocator,
+        \\{{"default_provider":"{s}","providers":[{{"id":"ollama_qwen","configured":true,"default_model":"{s}"}},{{"id":"openrouter","configured":{},"default_model":"{s}"}},{{"id":"bedrock","configured":{},"default_model":"{s}"}}]}}
+    , .{
+        app_config.default_provider.name(),
+        escaped_ollama_model,
+        openrouter_configured,
+        escaped_openrouter_model,
+        bedrock_configured,
+        escaped_bedrock_model,
     });
     defer allocator.free(response_json);
 
@@ -821,14 +899,20 @@ test "parseChatRequest rejects invalid provider" {
     }
 }
 
-test "matchChatCompletionsRoute only accepts POST chat completions" {
-    try std.testing.expect(try matchChatCompletionsRoute(
+test "matchRoute accepts operational and chat routes" {
+    try std.testing.expectEqual(.chat_completions, try matchRoute(
         "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n",
     ));
-    try std.testing.expect(!(try matchChatCompletionsRoute(
+
+    try std.testing.expectEqual(.health, try matchRoute(
+        "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    ));
+
+    try std.testing.expectEqual(.providers, try matchRoute(
+        "GET /v1/providers HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    ));
+
+    try std.testing.expectEqual(.not_found, try matchRoute(
         "GET /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n",
-    )));
-    try std.testing.expect(!(try matchChatCompletionsRoute(
-        "POST /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
-    )));
+    ));
 }

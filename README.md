@@ -21,10 +21,11 @@ Completed through Phase 11:
 - Normalized success and error responses
 - Safer request/body reading
 - Full multi-message chat forwarding
+- Health and provider metadata endpoints for operational checks
 - Real OpenRouter adapter
 - Real Bedrock adapter with AWS SigV4 signing
 - Debug logging for request flow
-- Unit tests for request parsing and provider selection
+- Unit tests for request parsing, route matching, and provider selection
 
 This project should be presented as a working prototype or functional demo, not
 as a production-hardened service.
@@ -107,6 +108,20 @@ Enable debug logging:
 LLM_ROUTER_DEBUG=1 zig build run
 ```
 
+## Operational Endpoints
+
+Check that the router process is alive:
+
+```bash
+curl -s http://127.0.0.1:8080/health
+```
+
+Inspect configured providers without exposing secrets:
+
+```bash
+curl -s http://127.0.0.1:8080/v1/providers
+```
+
 ## Local Qwen Test
 
 ```bash
@@ -137,7 +152,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 - Bedrock now supports live AWS SigV4-signed Converse requests. Model access and
   availability still depend on your AWS account and region.
 - `zig build test` covers provider alias parsing, request validation basics, and
-  message/prompt extraction.
+  route matching.
 - The server is intentionally small and prototype-oriented. It is not a full
   HTTP framework or a production-ready gateway.
 - Keep secrets in `~/.llm-router-env` or another private env source, not in the
